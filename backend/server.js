@@ -94,7 +94,7 @@ const likeParam = q => (q ? `%${q.replace(/[\\%_]/g, m => '\\' + m)}%` : null);
 app.get('/', (req, res) => res.json({ app: 'kotoba-note', ok: true }));
 app.get('/api/health', wrap(async (req, res) => {
   await pool.query('SELECT 1');
-  res.json({ ok: true, model: ai.MODEL, ai: Boolean(process.env.OPENAI_API_KEY) });
+  res.json({ ok: true, provider: ai.PROVIDER, model: ai.MODEL, ai: ai.isConfigured() });
 }));
 
 app.get('/api/languages', wrap(async (req, res) => {
@@ -377,7 +377,7 @@ app.get('/api/admin/stats', requireAdmin, wrap(async (req, res) => {
     translation_cache: tc.rows[0],
     explanation_cache: ec.rows[0],
     practice_cache: pc.rows[0],
-    model: ai.MODEL,
+    model: `${ai.PROVIDER} / ${ai.MODEL}`,
   });
 }));
 

@@ -1,6 +1,14 @@
-// OpenAI API を使った翻訳・解説・単語生成
-const MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
+// AI（Claude または OpenAI）を使った翻訳・解説・単語生成・会話練習
+// ANTHROPIC_API_KEY（sk-ant-...）があれば Claude、なければ OPENAI_API_KEY で OpenAI を使います。
+const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY
+  || (/^sk-ant-/.test(process.env.OPENAI_API_KEY || '') ? process.env.OPENAI_API_KEY : '');
+const OPENAI_KEY = ANTHROPIC_KEY ? '' : (process.env.OPENAI_API_KEY || '');
+const PROVIDER = ANTHROPIC_KEY ? 'anthropic' : 'openai';
+const MODEL = PROVIDER === 'anthropic'
+  ? (process.env.ANTHROPIC_MODEL || 'claude-haiku-5-5')
+  : (process.env.OPENAI_MODEL || 'gpt-4o-mini');
 const BASE_URL = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
+const ANTHROPIC_URL = (process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com').replace(/\/+$/, '');
 
 class AiError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -13,9 +21,58 @@ function arr(v, max = 10) {
   return Array.isArray(v) ? v.slice(0, max) : [];
 }
 
+function isConfigured() {
+  return Boolean(ANTHROPIC_KEY || OPENAI_KEY);
+}
+
+// AIの返答からJSONを取り出す（```json ... ``` で囲まれていても読めるように）
+function parseJSON(text) {
+  const t = String(text || '').trim();
+  try { return JSON.parse(t); } catch { /* fallthrough */ }
+  const a = t.indexOf('{');
+  const b = t.lastIndexOf('}');
+  if (a !== -1 && b > a) {
+    try { return JSON.parse(t.slice(a, b + 1)); } catch { /* fallthrough */ }
+  }
+  throw new AiError(502, 'AIの応答を読み取れませんでした');
+}
+
+async function post(url, headers, body) {
+  let r;
+  try {
+    r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(60000),
+    });
+  } catch (e) {
+    throw new AiError(504, 'AIサーバーへの接続に失敗しました');
+  }
+  if (!r.ok) {
+    const t = await r.text().catch(() => '');
+    console.error(`[ai] ${PROVIDER} error`, r.status, t.slice(0, 500));
+    throw new AiError(502, 'AIの応答でエラーが発生しました');
+  }
+  return r.json();
+}
+
 async function chatJSON(system, user, { maxTokens = 1500 } = {}) {
-  const key = process.env.OPENAI_API_KEY;
-  if (!key) throw new AiError(503, 'サーバーに OPENAI_API_KEY が設定されていません');
+  if (!isConfigured()) throw new AiError(503, 'サーバーに ANTHROPIC_API_KEY または OPENAI_API_KEY が設定されていません');
+
+  if (PROVIDER === 'anthropic') {
+    const data = await post(`${ANTHROPIC_URL}/v1/messages`, {
+      'x-api-key': ANTHROPIC_KEY,
+      'anthropic-version': '2023-06-01',
+    }, {
+      model: MODEL,
+      max_tokens: maxTokens,
+      system: `${system}\nOutput only the JSON object, with no other text and no code fences.`,
+      messages: [{ role: 'user', content: user }],
+    });
+    const text = (data?.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
+    return parseJSON(text);
+  }
 
   const body = {
     model: MODEL,
@@ -28,30 +85,8 @@ async function chatJSON(system, user, { maxTokens = 1500 } = {}) {
   };
   // gpt-4 系は temperature を下げて安定させる（推論系モデルは未対応のため付けない）
   if (/^gpt-4/.test(MODEL)) body.temperature = 0.2;
-
-  let r;
-  try {
-    r = await fetch(`${BASE_URL}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(60000),
-    });
-  } catch (e) {
-    throw new AiError(504, 'AIサーバーへの接続に失敗しました');
-  }
-  if (!r.ok) {
-    const t = await r.text().catch(() => '');
-    console.error('[ai] OpenAI error', r.status, t.slice(0, 500));
-    throw new AiError(502, 'AIの応答でエラーが発生しました');
-  }
-  const data = await r.json();
-  const content = data?.choices?.[0]?.message?.content || '{}';
-  try {
-    return JSON.parse(content);
-  } catch {
-    throw new AiError(502, 'AIの応答を読み取れませんでした');
-  }
+  const data = await post(`${BASE_URL}/chat/completions`, { Authorization: `Bearer ${OPENAI_KEY}` }, body);
+  return parseJSON(data?.choices?.[0]?.message?.content || '{}');
 }
 
 function romanizationRule(code) {
@@ -219,4 +254,4 @@ Respond ONLY with JSON:
   };
 }
 
-module.exports = { translate, explain, generateCommonWords, practiceScript, practiceReply, AiError, MODEL };
+module.exports = { translate, explain, generateCommonWords, practiceScript, practiceReply, AiError, MODEL, PROVIDER, isConfigured };
